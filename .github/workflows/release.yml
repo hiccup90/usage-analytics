@@ -1,0 +1,229 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build or repair
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-latest
+            ext: so
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-24.04-arm
+            ext: so
+          - goos: darwin
+            goarch: arm64
+            runner: macos-15
+            ext: dylib
+          - goos: windows
+            goarch: amd64
+            runner: windows-latest
+            ext: dll
+
+    steps:
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${INPUT_TAG}"
+          fi
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid release tag: ${tag}" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.22.x"
+          cache: false
+
+      - name: Test
+        run: go test ./... -count=1
+
+      - name: Build dynamic library
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go build \
+            -buildvcs=false \
+            -buildmode=c-shared \
+            -o "usage-analytics.${{ matrix.ext }}" \
+            .
+
+      - name: Verify target platform
+        shell: bash
+        run: |
+          go version -m "usage-analytics.${{ matrix.ext }}" | tee build-info.txt
+          grep -q "GOOS=${{ matrix.goos }}" build-info.txt
+          grep -q "GOARCH=${{ matrix.goarch }}" build-info.txt
+
+      - name: Pack archive
+        id: package
+        shell: pwsh
+        run: |
+          $asset = "usage-analytics_${{ steps.release.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}.zip"
+          Compress-Archive -Path "usage-analytics.${{ matrix.ext }}" -DestinationPath $asset -Force
+          "asset=$asset" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.asset }}
+          path: ${{ steps.package.outputs.asset }}
+          if-no-files-found: error
+
+  build-freebsd-amd64:
+    name: Build freebsd/amd64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${INPUT_TAG}"
+          fi
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid release tag: ${tag}" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+
+      - name: Build in FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          sync: rsync
+          prepare: |
+            pkg install -y go122 || pkg install -y go
+          run: |
+            set -eu
+            GO="$(command -v go122 || command -v go)"
+            "$GO" test ./... -count=1
+            "$GO" build -buildvcs=false -buildmode=c-shared -o "usage-analytics.so" .
+            "$GO" version -m "usage-analytics.so" | tee build-info.txt
+            grep -q "GOOS=freebsd" build-info.txt
+            grep -q "GOARCH=amd64" build-info.txt
+
+      - name: Pack archive
+        id: package
+        shell: pwsh
+        run: |
+          $asset = "usage-analytics_${{ steps.release.outputs.version }}_freebsd_amd64.zip"
+          Compress-Archive -Path "usage-analytics.so" -DestinationPath $asset -Force
+          "asset=$asset" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.asset }}
+          path: ${{ steps.package.outputs.asset }}
+          if-no-files-found: error
+
+  release:
+    name: Publish release assets
+    needs:
+      - build
+      - build-freebsd-amd64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${INPUT_TAG}"
+          fi
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid release tag: ${tag}" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build checksums
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum *.zip > checksums.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          notes=".github/release-notes/${RELEASE_TAG}.md"
+          if [[ ! -f "$notes" ]]; then
+            echo "missing release notes: $notes" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --title "Usage Analytics ${RELEASE_TAG}" \
+              --notes-file "$notes"
+            gh release upload "$RELEASE_TAG" release-assets/*.zip release-assets/checksums.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              --title "Usage Analytics ${RELEASE_TAG}" \
+              --notes-file "$notes" \
+              release-assets/*.zip \
+              release-assets/checksums.txt
+          fi

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "usage-analytics",
+      "name": "Usage Analytics",
+      "description": "CPA usage analytics plugin with overview, trends, filters, and redacted recent usage records.",
+      "author": "hiccup90",
+      "version": "0.1.0",
+      "repository": "https://github.com/hiccup90/usage-analytics",
+      "homepage": "https://github.com/hiccup90/usage-analytics",
+      "license": "MIT",
+      "tags": ["Management", "Analytics", "Usage", "Dashboard"]
+    }
+  ]
+}
