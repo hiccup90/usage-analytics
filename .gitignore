@@ -1,5 +1,6 @@
 dist/
 data/
+baselines/
 *.so
 *.dll
 *.dylib

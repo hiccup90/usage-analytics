@@ -67,6 +67,7 @@ func shutdownAnalyticsStore() {
 	storeMu.Unlock()
 	if st != nil {
 		st.shutdown()
+		resetFilteredEventsCache()
 	}
 }
 
@@ -83,6 +84,18 @@ func ensureAnalyticsStore() (*analyticsStore, error) {
 	}
 	activeAnalyticsStore = st
 	return st, nil
+}
+
+func currentAnalyticsSalt() []byte {
+	storeMu.Lock()
+	st := activeAnalyticsStore
+	storeMu.Unlock()
+	if st == nil {
+		return nil
+	}
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return append([]byte(nil), st.salt...)
 }
 
 func newAnalyticsStore(cfg pluginConfig) (*analyticsStore, error) {
@@ -105,6 +118,9 @@ func newAnalyticsStore(cfg pluginConfig) (*analyticsStore, error) {
 	if err := st.loadFromDisk(); err != nil {
 		st.setLastError(err)
 	}
+	// The filtered-events cache is process-global and keyed by filter only, so a
+	// store swap (data_dir change, re-register) must invalidate it.
+	resetFilteredEventsCache()
 	go st.writer()
 	return st, nil
 }
@@ -246,6 +262,7 @@ func (s *analyticsStore) addEvents(events []usageEvent) {
 		s.recent = append([]usageEvent(nil), s.recent[len(s.recent)-limit:]...)
 	}
 	s.trimRetentionLocked(time.Now())
+	bumpAnalyticsDataGen()
 }
 
 func (s *analyticsStore) loadFromDisk() error {
@@ -286,6 +303,7 @@ func (s *analyticsStore) loadFromDisk() error {
 	}
 	s.trimRetentionLocked(time.Now())
 	s.mu.Unlock()
+	bumpAnalyticsDataGen()
 	return nil
 }
 
@@ -314,8 +332,9 @@ func readEventsFile(path string) ([]usageEvent, error) {
 
 func (s *analyticsStore) trimRetention(now time.Time) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.trimRetentionLocked(now)
+	s.mu.Unlock()
+	bumpAnalyticsDataGen()
 }
 
 func (s *analyticsStore) trimRetentionLocked(now time.Time) {
@@ -357,6 +376,16 @@ func (s *analyticsStore) snapshotEvents() []usageEvent {
 	out := make([]usageEvent, len(s.events))
 	copy(out, s.events)
 	return out
+}
+
+// filterEvents filters in place under the read lock so a dashboard fan-out does
+// not copy the full retention window once per endpoint. The result is a fresh
+// slice; callers must treat it as read-only because it is shared via the
+// aggregate cache.
+func (s *analyticsStore) filterEvents(f queryFilter) []usageEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return filterEvents(s.events, f)
 }
 
 func (s *analyticsStore) snapshotRecent() []usageEvent {

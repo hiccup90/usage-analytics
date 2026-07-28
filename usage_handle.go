@@ -29,11 +29,16 @@ func handleUsage(raw []byte) ([]byte, error) {
 }
 
 func handleUsageRecord(record pluginapi.UsageRecord, now time.Time) bool {
+	cfg := loadedConfig()
+	// Auto-disable runs first but stays non-blocking: it only mutates the local
+	// ban store + enqueues a bounded background PATCH. No inline CPA call/disk here,
+	// so the single-threaded CPA Usage Manager is never stalled.
+	maybeAutoban(record, cfg, now)
+
 	st, err := ensureAnalyticsStore()
 	if err != nil {
 		return false
 	}
-	cfg := loadedConfig()
 	ev := usageRecordToEvent(record, cfg, st.salt, now)
 	return st.enqueue(ev)
 }

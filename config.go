@@ -20,6 +20,12 @@ type pluginConfig struct {
 	FailureBodyPreviewBytes int    `json:"failure_body_preview_bytes"`
 	StoreResponseHeaders    bool   `json:"store_response_headers"`
 	EnableCostEstimate      bool   `json:"enable_cost_estimate"`
+
+	// Auto-disable (429/401/402/403) settings. See ban_detector.go for semantics.
+	AutobanEnabled bool `json:"autoban_enabled"`
+	AutobanOn403   bool `json:"autoban_on_403"`
+	FallbackHours  int  `json:"fallback_hours"`
+	PersistState   bool `json:"persist_state"`
 }
 
 type lifecycleRequest struct {
@@ -47,6 +53,10 @@ func defaultPluginConfig() pluginConfig {
 		FailureBodyPreviewBytes: 512,
 		StoreResponseHeaders:    true,
 		EnableCostEstimate:      false,
+		AutobanEnabled:          false,
+		AutobanOn403:            true,
+		FallbackHours:           24,
+		PersistState:            true,
 	}
 }
 
@@ -54,7 +64,7 @@ func defaultDataDir() string {
 	if dir := strings.TrimSpace(os.Getenv("USAGE_ANALYTICS_DATA_DIR")); dir != "" {
 		return dir
 	}
-	return filepath.Join("data", "usage-analytics")
+	return "/CLIProxyAPI/plugins/data/usage-analytics"
 }
 
 func loadedConfig() pluginConfig {
@@ -119,6 +129,22 @@ func decodeConfig(raw []byte) pluginConfig {
 			if b, err := strconv.ParseBool(value); err == nil {
 				cfg.EnableCostEstimate = b
 			}
+		case "autoban_enabled":
+			if b, err := strconv.ParseBool(value); err == nil {
+				cfg.AutobanEnabled = b
+			}
+		case "autoban_on_403":
+			if b, err := strconv.ParseBool(value); err == nil {
+				cfg.AutobanOn403 = b
+			}
+		case "fallback_hours":
+			if n, err := strconv.Atoi(value); err == nil && n >= 1 && n <= 8760 {
+				cfg.FallbackHours = n
+			}
+		case "persist_state":
+			if b, err := strconv.ParseBool(value); err == nil {
+				cfg.PersistState = b
+			}
 		}
 	}
 	cfg.DataDir = filepath.Clean(cfg.DataDir)
@@ -143,6 +169,7 @@ func registerPlugin(raw []byte) error {
 func reconfigurePlugin(raw []byte) error {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
+	old := loadedConfig()
 	cfg, err := parseLifecycleConfig(raw)
 	if err != nil {
 		return err
@@ -151,7 +178,16 @@ func reconfigurePlugin(raw []byte) error {
 	if !registered {
 		return nil
 	}
-	return reconfigureAnalyticsStore(cfg)
+	if err := reconfigureAnalyticsStore(cfg); err != nil {
+		return err
+	}
+	if filepath.Clean(old.DataDir) != filepath.Clean(cfg.DataDir) || old.PersistState != cfg.PersistState {
+		if activeStore.Count() == 0 {
+			loadBanState(cfg)
+		}
+		markBanStoreDirty()
+	}
+	return nil
 }
 
 func settingsPayload(cfg pluginConfig) map[string]any {
@@ -164,6 +200,10 @@ func settingsPayload(cfg pluginConfig) map[string]any {
 		"failure_body_preview_bytes": cfg.FailureBodyPreviewBytes,
 		"store_response_headers":     cfg.StoreResponseHeaders,
 		"enable_cost_estimate":       cfg.EnableCostEstimate,
+		"autoban_enabled":            cfg.AutobanEnabled,
+		"autoban_on_403":             cfg.AutobanOn403,
+		"fallback_hours":             cfg.FallbackHours,
+		"persist_state":              cfg.PersistState,
 	}
 }
 
@@ -183,6 +223,18 @@ func updateRuntimeSettings(body map[string]any) pluginConfig {
 	}
 	if v, ok := body["enable_cost_estimate"].(bool); ok {
 		cfg.EnableCostEstimate = v
+	}
+	if v, ok := body["autoban_enabled"].(bool); ok {
+		cfg.AutobanEnabled = v
+	}
+	if v, ok := body["autoban_on_403"].(bool); ok {
+		cfg.AutobanOn403 = v
+	}
+	if v, ok := numberFromAny(body["fallback_hours"]); ok && v >= 1 && v <= 8760 {
+		cfg.FallbackHours = v
+	}
+	if v, ok := body["persist_state"].(bool); ok {
+		cfg.PersistState = v
 	}
 	currentConfig.Store(cfg)
 	_ = reconfigureAnalyticsStore(cfg)

@@ -20,6 +20,11 @@ func resetTestState(t *testing.T) string {
 	lifecycleMu.Unlock()
 	dir := t.TempDir()
 	t.Setenv("USAGE_ANALYTICS_DATA_DIR", dir)
+	resetBanSubsystem()
+	// The shared filtered-events cache is keyed by filter + data generation, so it
+	// must be dropped between tests: a fresh store starts at the same generation
+	// and would otherwise serve the previous test's rows.
+	resetFilteredEventsCache()
 	currentConfig.Store(defaultPluginConfig())
 	return dir
 }

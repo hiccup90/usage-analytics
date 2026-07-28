@@ -15,7 +15,7 @@ func handleOverview(req pluginapi.ManagementRequest) pluginapi.ManagementRespons
 		return jsonResponse(http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 	}
 	filter := parseQueryFilter(req)
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	return jsonResponse(http.StatusOK, map[string]any{
 		"ok":      true,
 		"range":   rangePayload(filter),
@@ -37,7 +37,7 @@ func handleTrends(req pluginapi.ManagementRequest) pluginapi.ManagementResponse 
 	if bucket != "hour" && bucket != "day" {
 		return jsonResponse(http.StatusBadRequest, map[string]any{"ok": false, "error": "bucket must be auto, hour, or day"})
 	}
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	return jsonResponse(http.StatusOK, map[string]any{"ok": true, "bucket": bucket, "series": buildTrends(events, bucket)})
 }
 
@@ -53,7 +53,7 @@ func handleDimensions(req pluginapi.ManagementRequest) pluginapi.ManagementRespo
 	}
 	sortBy := strings.TrimSpace(firstQueryValue(req, "sort"))
 	limit := queryInt(req, "limit", 20, 1, 100)
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	return jsonResponse(http.StatusOK, map[string]any{"ok": true, "dimension": dimension, "items": buildDimensions(events, dimension, sortBy, limit)})
 }
 
@@ -63,7 +63,7 @@ func handleFilters(req pluginapi.ManagementRequest) pluginapi.ManagementResponse
 		return jsonResponse(http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 	}
 	filter := parseQueryFilter(req)
-	events := filterEvents(st.snapshotEvents(), queryFilter{From: filter.From, To: filter.To})
+	events := cachedFilteredEvents(st, queryFilter{From: filter.From, To: filter.To})
 	return jsonResponse(http.StatusOK, map[string]any{"ok": true, "filters": filterOptions(events)})
 }
 
@@ -85,7 +85,7 @@ func handleProviders(req pluginapi.ManagementRequest) pluginapi.ManagementRespon
 	filter := parseQueryFilter(req)
 	sortBy := strings.TrimSpace(firstQueryValue(req, "sort"))
 	limit := queryInt(req, "limit", 20, 1, 100)
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	return jsonResponse(http.StatusOK, map[string]any{
 		"ok":        true,
 		"range":     rangePayload(filter),
@@ -110,7 +110,7 @@ func handleCredentials(req pluginapi.ManagementRequest) pluginapi.ManagementResp
 	}
 	sortBy := strings.TrimSpace(firstQueryValue(req, "sort"))
 	limit := queryInt(req, "limit", 50, 1, 100)
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	return jsonResponse(http.StatusOK, map[string]any{"ok": true, "range": rangePayload(filter), "kind": kind, "items": buildCredentialSummaries(events, kind, sortBy, limit)})
 }
 
@@ -122,7 +122,7 @@ func handleFailures(req pluginapi.ManagementRequest) pluginapi.ManagementRespons
 	filter := parseQueryFilter(req)
 	limit := queryInt(req, "limit", 20, 1, 100)
 	recentLimit := queryInt(req, "recent_limit", 20, 1, 100)
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	insights := buildFailureInsights(events, limit, recentLimit)
 	return jsonResponse(http.StatusOK, map[string]any{
 		"ok":               true,
@@ -149,7 +149,7 @@ func handleAlerts(req pluginapi.ManagementRequest) pluginapi.ManagementResponse 
 		FailureRateCritical: queryFloat(req, "failure_rate_critical", 0.5, 0.01, 1),
 		LatencyWarnMS:       queryFloat(req, "latency_warn_ms", 5000, 1, 3600000),
 	}
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	return jsonResponse(http.StatusOK, map[string]any{"ok": true, "range": rangePayload(filter), "thresholds": opts, "alerts": buildAlerts(events, opts)})
 }
 
@@ -167,7 +167,7 @@ func handleHeatmap(req pluginapi.ManagementRequest) pluginapi.ManagementResponse
 		return jsonResponse(http.StatusBadRequest, map[string]any{"ok": false, "error": "bucket must be hour_of_week, hour_of_day, or day"})
 	}
 	offset := queryInt(req, "tz_offset_min", 0, -1440, 1440)
-	events := filterEvents(st.snapshotEvents(), filter)
+	events := cachedFilteredEvents(st, filter)
 	payload := buildHeatmap(events, bucket, offset)
 	return jsonResponse(http.StatusOK, map[string]any{"ok": true, "range": rangePayload(filter), "bucket": payload.Bucket, "timezone": payload.Timezone, "cells": payload.Cells, "max": payload.Max})
 }

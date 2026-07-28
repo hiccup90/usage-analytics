@@ -100,6 +100,11 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() {
+	// Stop ban producers first (restore loop + dispose queue), then the persist
+	// worker so its final flush cannot miss a late ban-store mutation.
+	stopBanRestoreLoop()
+	stopBanDisposeWorkers()
+	stopBanPersistWorker()
 	shutdownAnalyticsStore()
 	C.clear_host_api()
 }

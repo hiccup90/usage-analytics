@@ -13,7 +13,7 @@ import (
 const (
 	pluginName            = "usage-analytics"
 	pluginDisplayName     = "用量分析"
-	pluginVersion         = "0.1.0"
+	pluginVersion         = "0.2.0"
 	resourceContentType   = "text/html; charset=utf-8"
 	jsonContentType       = "application/json; charset=utf-8"
 	managementRoutePrefix = "/plugins/" + pluginName
@@ -37,6 +37,16 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		if err := registerPlugin(request); err != nil {
 			return nil, err
 		}
+		// Start auto-disable background workers: bounded CPA dispose queue,
+		// coalesced ban-state persist, and the timed-ban restore loop.
+		// Only load disk state into an empty store so a same-process re-register
+		// cannot overwrite fresh in-memory bans that have not flushed yet.
+		if activeStore.Count() == 0 {
+			loadBanState(loadedConfig())
+		}
+		startBanDisposeWorkers()
+		startBanPersistWorker()
+		startBanRestoreLoop()
 		return okEnvelope(pluginRegistration())
 	case pluginabi.MethodPluginReconfigure:
 		if err := reconfigurePlugin(request); err != nil {
@@ -70,7 +80,11 @@ func pluginRegistration() registration {
 				{Name: "recent_limit", Type: pluginapi.ConfigFieldTypeInteger, Description: "内存保留最近脱敏记录数量，默认 1000。"},
 				{Name: "failure_body_preview_bytes", Type: pluginapi.ConfigFieldTypeInteger, Description: "失败响应脱敏预览最大字节数，默认 512。"},
 				{Name: "store_response_headers", Type: pluginapi.ConfigFieldTypeBoolean, Description: "是否保存白名单响应头，默认 true。"},
-				{Name: "enable_cost_estimate", Type: pluginapi.ConfigFieldTypeBoolean, Description: "是否启用成本估算；v0.1.0 暂为占位。"},
+				{Name: "enable_cost_estimate", Type: pluginapi.ConfigFieldTypeBoolean, Description: "是否启用成本估算；当前暂为占位。"},
+				{Name: "autoban_enabled", Type: pluginapi.ConfigFieldTypeBoolean, Description: "是否启用 429/401/402/403 自动禁用凭证，默认 false。"},
+				{Name: "autoban_on_403", Type: pluginapi.ConfigFieldTypeBoolean, Description: "403 是否触发禁用（豁免内容审查/安全拦截），默认 true。"},
+				{Name: "fallback_hours", Type: pluginapi.ConfigFieldTypeInteger, Description: "429 无恢复头时的兜底冷却小时数，默认 24。"},
+				{Name: "persist_state", Type: pluginapi.ConfigFieldTypeBoolean, Description: "是否把禁用状态持久化到 data_dir/bans.json，默认 true。"},
 			},
 		},
 		Capabilities: registrationCapabilities{UsagePlugin: true, Scheduler: false, ManagementAPI: true},
@@ -93,6 +107,11 @@ func managementRegistration() pluginapi.ManagementRegistrationResponse {
 			{Method: http.MethodGet, Path: managementRoutePrefix + "/heatmap", Description: "Get usage heatmap analytics."},
 			{Method: http.MethodGet, Path: managementRoutePrefix + "/settings", Description: "Get usage analytics settings."},
 			{Method: http.MethodPost, Path: managementRoutePrefix + "/settings", Description: "Update usage analytics runtime settings."},
+			{Method: http.MethodGet, Path: managementRoutePrefix + "/bans", Description: "List auto-disabled credentials (429/401/402/403)."},
+			{Method: http.MethodGet, Path: managementRoutePrefix + "/bans/summary", Description: "Get auto-disable summary without row payload."},
+			{Method: http.MethodGet, Path: managementRoutePrefix + "/bans/list", Description: "Get paged auto-disable rows."},
+			{Method: http.MethodPost, Path: managementRoutePrefix + "/bans/credential", Description: "Cache CPA Management password in memory for auto-disable sync."},
+			{Method: http.MethodPost, Path: managementRoutePrefix + "/bans/unban", Description: "Manually re-enable an auto-disabled credential."},
 		},
 		Resources: []pluginapi.ResourceRoute{
 			{Path: "/dashboard", Menu: pluginDisplayName, Description: "CPA 请求量、成功率、Token 与模型维度统计。"},
@@ -106,6 +125,9 @@ func managementRegistration() pluginapi.ManagementRegistrationResponse {
 			{Path: "/api/credentials", Description: "Read-only credential analytics for the dashboard resource."},
 			{Path: "/api/alerts", Description: "Read-only alert analytics for the dashboard resource."},
 			{Path: "/api/heatmap", Description: "Read-only heatmap analytics for the dashboard resource."},
+			{Path: "/api/bans", Description: "Read-only auto-disable ban list for the dashboard resource."},
+			{Path: "/api/bans/summary", Description: "Read-only auto-disable summary for the dashboard resource."},
+			{Path: "/api/bans/list", Description: "Read-only paged auto-disable rows for the dashboard resource."},
 		},
 	}
 }
@@ -148,6 +170,12 @@ func dispatchManagement(req pluginapi.ManagementRequest) pluginapi.ManagementRes
 		return handleAlerts(req)
 	case method == http.MethodGet && matchesResourcePath(req.Path, "/api/heatmap"):
 		return handleHeatmap(req)
+	case method == http.MethodGet && matchesResourcePath(req.Path, "/api/bans/summary"):
+		return jsonResponse(http.StatusOK, banSummaryStatus())
+	case method == http.MethodGet && matchesResourcePath(req.Path, "/api/bans/list"):
+		return jsonResponse(http.StatusOK, banListStatus(queryInt(req, "limit", 100, 1, 500), queryInt(req, "offset", 0, 0, 1000000)))
+	case method == http.MethodGet && matchesResourcePath(req.Path, "/api/bans"):
+		return jsonResponse(http.StatusOK, banStatus())
 	case method == http.MethodGet && matchesManagementPath(req.Path, "/status"):
 		return jsonResponse(http.StatusOK, storeStatus())
 	case method == http.MethodGet && matchesManagementPath(req.Path, "/overview"):
@@ -181,6 +209,16 @@ func dispatchManagement(req pluginapi.ManagementRequest) pluginapi.ManagementRes
 		}
 		cfg := updateRuntimeSettings(body)
 		return jsonResponse(http.StatusOK, map[string]any{"ok": true, "settings": settingsPayload(cfg)})
+	case method == http.MethodGet && matchesManagementPath(req.Path, "/bans/summary"):
+		return jsonResponse(http.StatusOK, banSummaryStatus())
+	case method == http.MethodGet && matchesManagementPath(req.Path, "/bans/list"):
+		return jsonResponse(http.StatusOK, banListStatus(queryInt(req, "limit", 100, 1, 500), queryInt(req, "offset", 0, 0, 1000000)))
+	case method == http.MethodGet && matchesManagementPath(req.Path, "/bans"):
+		return jsonResponse(http.StatusOK, banStatus())
+	case method == http.MethodPost && matchesManagementPath(req.Path, "/bans/credential"):
+		return handleBanCredential(req)
+	case method == http.MethodPost && matchesManagementPath(req.Path, "/bans/unban"):
+		return handleBanUnban(req)
 	default:
 		return jsonResponse(http.StatusNotFound, map[string]any{"ok": false, "error": "not found", "path": req.Path, "method": method})
 	}

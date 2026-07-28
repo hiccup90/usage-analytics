@@ -4,7 +4,7 @@
 
 CPA（CLIProxyAPI）用量分析插件：通过 `usage.handle` 实时采集脱敏用量记录，在管理页展示请求数、成功率、Token、趋势分析、模型分析、Provider 概览、客户端 Key 分析、凭证分析、用量热力图和最近请求摘要。
 
-版本：`0.1.0` · 菜单：**用量分析**
+版本：`0.2.0` · 菜单：**用量分析**
 
 ## 功能
 
@@ -16,6 +16,7 @@ CPA（CLIProxyAPI）用量分析插件：通过 `usage.handle` 实时采集脱�
 - 用量热力图：星期 × 小时请求分布
 - 筛选：时间范围、粒度、搜索、模型、Key、Provider、凭证、状态
 - 最近请求表：仅展示最近 160 条脱敏摘要，表格区域独立滚动
+- 自动禁用池：429 按恢复头/兜底窗口定时恢复；401/402/403 永久禁用等待手动解禁；禁用状态持久化到 `bans.json`
 - JSONL 分日持久化，默认保留 30 天
 - 非阻塞采集：队列满时丢弃分析记录，不影响 CPA 请求链路
 
@@ -69,13 +70,13 @@ plugins:
 
 ## 数据目录
 
-默认数据目录是 CPA 工作目录下：
+默认数据目录：
 
 ```text
-data/usage-analytics/
+/CLIProxyAPI/plugins/data/usage-analytics/
 ```
 
-Docker 部署建议显式挂载并设置：
+该路径通常位于 CPA 插件目录映射内，Docker 部署只要持久化 `/CLIProxyAPI/plugins` 即可看到插件数据。也可以用环境变量覆盖：
 
 ```bash
 USAGE_ANALYTICS_DATA_DIR=/data/usage-analytics
@@ -84,9 +85,10 @@ USAGE_ANALYTICS_DATA_DIR=/data/usage-analytics
 目录结构：
 
 ```text
-data/usage-analytics/
+/CLIProxyAPI/plugins/data/usage-analytics/
   salt
   events/YYYY-MM-DD.jsonl
+  bans.json
 ```
 
 ## 安全说明
@@ -113,9 +115,22 @@ plugins:
       failure_body_preview_bytes: 512
       store_response_headers: true
       enable_cost_estimate: false
+      autoban_enabled: false
+      autoban_on_403: true
+      fallback_hours: 24
+      persist_state: true
 ```
 
-`enable_cost_estimate` 在 v0.1.0 中为占位，暂不展示实际金额。
+`enable_cost_estimate` 当前为占位，暂不展示实际金额。
+
+自动禁用相关配置：
+
+- `autoban_enabled`：是否启用自动禁用，默认 `false`。
+- `autoban_on_403`：403 是否触发永久禁用，默认 `true`；内容审查/安全拦截类 403 会被豁免。
+- `fallback_hours`：429 响应没有恢复头时的兜底冷却小时数，默认 `24`。
+- `persist_state`：是否把禁用状态写入 `data_dir/bans.json`，默认 `true`。
+
+管理页的 “CPA 面板密码 / Management Key” 只缓存在插件进程内存或读取环境变量 `MANAGEMENT_PASSWORD` / `CPA_MANAGEMENT_KEY`，不会写入配置、日志或磁盘。
 
 ## 构建
 
