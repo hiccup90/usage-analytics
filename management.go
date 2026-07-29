@@ -237,7 +237,7 @@ func rangePayload(f queryFilter) map[string]string {
 }
 
 func costUnavailable() map[string]any {
-	return map[string]any{"available": false, "estimated": nil, "currency": "USD", "note": "成本估算在 v0.1.0 中暂未启用。"}
+	return map[string]any{"available": false, "estimated": nil, "currency": "USD", "note": "成本估算暂未启用。"}
 }
 
 func firstQueryValue(req pluginapi.ManagementRequest, key string) string {

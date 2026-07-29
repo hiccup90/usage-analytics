@@ -425,7 +425,7 @@ func (s *analyticsStore) status() map[string]any {
 		"last_writer_error":      s.lastError(),
 		"cost_estimate": map[string]any{
 			"available": false,
-			"note":      "Cost estimation is not configured in v0.1.0.",
+			"note":      "Cost estimation is not configured.",
 		},
 	}
 }
