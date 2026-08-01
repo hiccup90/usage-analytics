@@ -40,14 +40,20 @@ func (s *banStore) Set(entry banEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing, ok := s.bans[entry.AuthID]; ok {
-		// 重复事件竞争时保留更长的冷却窗口，但 revision 永远前进，避免并发
-		// unban/restore/disable 漏掉更短的新事件。
-		if existing.ResetAt.After(entry.ResetAt) {
+		// 永久禁用不能被后续的 429 短窗口覆盖；同一凭证的 quota 事件则使用最新
+		// 的恢复时间，避免早期兜底窗口（例如 24 小时）遮住后续准确的响应头。
+		if existing.ResetSource == resetSourceManual && entry.ResetSource != resetSourceManual {
 			entry.ResetAt = existing.ResetAt
-			// 保留窗口语义：更短的 429 不能把更长的 401/402/403 永久窗口改写成 quota。
 			entry.ResetSource = existing.ResetSource
 			entry.Category = existing.Category
 			entry.StatusCode = existing.StatusCode
+		} else if existing.Category != banCategoryQuota || entry.Category != banCategoryQuota {
+			if existing.ResetAt.After(entry.ResetAt) {
+				entry.ResetAt = existing.ResetAt
+				entry.ResetSource = existing.ResetSource
+				entry.Category = existing.Category
+				entry.StatusCode = existing.StatusCode
+			}
 		}
 	}
 	s.rev++

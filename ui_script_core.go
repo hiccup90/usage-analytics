@@ -13,7 +13,16 @@ const uiScriptCore = `
     const hours=seconds/3600;
     if(hours>=24)return (hours/24).toFixed(1)+' 天';
     if(hours>=1)return (Math.ceil(hours*10)/10).toFixed(1)+' 小时';
-    return '<1 小时';
+    if(seconds>=60)return Math.ceil(seconds/60)+' 分钟';
+    return Math.ceil(seconds)+' 秒';
+  }
+  function banCategoryLabel(category){
+    return ({quota:'限流/额度',unauthorized:'凭证失效',spending_limit:'账单/消费上限',permission:'权限/封禁',manual:'手动禁用',other:'其他'})[category]||category||'其他';
+  }
+  function banRemainingSeconds(item){
+    const deadline=Date.parse(item&&item.reset_at||'');
+    if(Number.isFinite(deadline))return Math.max(0,(deadline-Date.now())/1000);
+    return Number(item&&item.remaining_seconds||0);
   }
   function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function safeArray(v){ return Array.isArray(v) ? v : []; }
@@ -243,11 +252,11 @@ const uiScriptCore = `
     if(!bans.length){ body.innerHTML='<tr><td colspan="9" class="empty">暂无自动禁用记录</td></tr>'; return; }
     body.innerHTML=bans.map(it=>{
       const sync=it.cpa_synced?'<span class="badge badge-ok">已同步</span>':'<span class="badge badge-fail">待同步</span>';
-      const remain=it.reset_source==='manual_unban'?'手动解禁':banDuration(it.remaining_seconds);
+      const remain=it.reset_source==='manual_unban'?'手动解禁':banDuration(banRemainingSeconds(it));
       const reset=it.reset_at?new Date(it.reset_at).toLocaleString():'—';
       const canUnban=it.ban_id && !it.pending_restore;
       const label=it.auth_ref||it.auth_id||'';
-      return '<tr><td>'+esc(it.provider||'')+'</td><td class="mono">'+esc(label)+'</td><td>'+esc(it.category||'')+'</td><td>'+esc(it.status_code||'')+'</td><td>'+sync+'</td><td>'+esc(reset)+'</td><td>'+esc(remain)+'</td><td title="'+esc(it.cpa_sync_error||'')+'">'+esc((it.cpa_sync_error||'').slice(0,80))+'</td><td>'+(canUnban?'<button class="btn ghost small" data-unban="'+esc(it.ban_id)+'" data-label="'+esc(label)+'" type="button">手动解禁</button>':'—')+'</td></tr>';
+      return '<tr><td>'+esc(it.provider||'')+'</td><td class="mono">'+esc(label)+'</td><td>'+esc(banCategoryLabel(it.category))+'</td><td>'+esc(it.status_code||'')+'</td><td>'+sync+'</td><td>'+esc(reset)+'</td><td>'+esc(remain)+'</td><td title="'+esc(it.cpa_sync_error||'')+'">'+esc((it.cpa_sync_error||'').slice(0,80))+'</td><td>'+(canUnban?'<button class="btn ghost small" data-unban="'+esc(it.ban_id)+'" data-label="'+esc(label)+'" type="button">手动解禁</button>':'—')+'</td></tr>';
     }).join('');
     body.querySelectorAll('[data-unban]').forEach(btn=>{ btn.onclick=()=>unbanAuth(btn.dataset.unban, btn.dataset.label); });
   }

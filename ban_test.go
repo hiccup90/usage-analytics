@@ -190,6 +190,69 @@ func TestDetect429UsesRetryAfter(t *testing.T) {
 	}
 }
 
+func TestDetect429UsesRateLimitDurationHeader(t *testing.T) {
+	cfg := defaultPluginConfig()
+	cfg.AutobanEnabled = true
+	now := time.Unix(1_700_000_000, 0).UTC()
+	rec := failedRecord("openai", "auth-r", http.StatusTooManyRequests, "", http.Header{"x-ratelimit-reset-requests": []string{"1m30s"}})
+	entry, ok := detectBan(rec, cfg, now)
+	if !ok {
+		t.Fatal("expected ban")
+	}
+	if got := entry.ResetAt.Sub(now); got != 90*time.Second {
+		t.Fatalf("reset window=%s want 90s", got)
+	}
+	if entry.ResetSource != "header_relative" {
+		t.Fatalf("reset_source=%q want header_relative", entry.ResetSource)
+	}
+}
+
+func TestDetect429IgnoresStaleDateForFallback(t *testing.T) {
+	cfg := defaultPluginConfig()
+	cfg.AutobanEnabled = true
+	now := time.Unix(1_700_000_000, 0).UTC()
+	fallback := 24 * time.Hour
+	rec := failedRecord("openai", "auth-r", http.StatusTooManyRequests, "", http.Header{"Date": []string{now.Add(-time.Hour).Format(http.TimeFormat)}})
+	entry, ok := detectBan(rec, cfg, now)
+	if !ok {
+		t.Fatal("expected ban")
+	}
+	if got := entry.ResetAt.Sub(now); got != fallback {
+		t.Fatalf("reset window=%s want %s", got, fallback)
+	}
+	if entry.ResetSource != "local_plus_fallback" {
+		t.Fatalf("reset_source=%q want local_plus_fallback", entry.ResetSource)
+	}
+}
+
+func TestDetect429AcceptsZeroRetryAfter(t *testing.T) {
+	cfg := defaultPluginConfig()
+	cfg.AutobanEnabled = true
+	now := time.Unix(1_700_000_000, 0).UTC()
+	rec := failedRecord("openai", "auth-r", http.StatusTooManyRequests, "", http.Header{"Retry-After": []string{"0"}})
+	entry, ok := detectBan(rec, cfg, now)
+	if !ok {
+		t.Fatal("expected ban")
+	}
+	if !entry.ResetAt.Equal(now) || entry.ResetSource != "header_relative" {
+		t.Fatalf("reset_at=%s reset_source=%q want now/header_relative", entry.ResetAt, entry.ResetSource)
+	}
+}
+
+func TestBanStoreUsesLatestQuotaWindow(t *testing.T) {
+	store := newBanStore()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	store.Set(banEntry{AuthID: "auth-r", Category: banCategoryQuota, ResetAt: now.Add(24 * time.Hour), ResetSource: "local_plus_fallback"})
+	store.Set(banEntry{AuthID: "auth-r", Category: banCategoryQuota, ResetAt: now.Add(90 * time.Second), ResetSource: "header_relative"})
+	entry, ok := store.Get("auth-r")
+	if !ok {
+		t.Fatal("expected quota ban")
+	}
+	if got := entry.ResetAt.Sub(now); got != 90*time.Second {
+		t.Fatalf("reset window=%s want 90s", got)
+	}
+}
+
 func TestMaybeAutobanDisablesInCPAWithDirectAuthID(t *testing.T) {
 	resetTestState(t)
 	f := installFakeCPA(t)
