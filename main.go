@@ -13,7 +13,7 @@ import (
 const (
 	pluginName            = "usage-analytics"
 	pluginDisplayName     = "用量分析"
-	pluginVersion         = "0.2.0"
+	pluginVersion         = "0.2.1"
 	resourceContentType   = "text/html; charset=utf-8"
 	jsonContentType       = "application/json; charset=utf-8"
 	managementRoutePrefix = "/plugins/" + pluginName

@@ -4,7 +4,7 @@
 
 CPA (CLIProxyAPI) usage analytics plugin. It consumes `usage.handle` records, stores redacted usage events, and provides an embedded dashboard for requests, success rate, tokens, trends, model/provider breakdowns, credential analytics, heatmaps, recent redacted records, and auto-disable status.
 
-Version: `0.2.0` · Menu: **Usage Analytics**
+Version: `0.2.1` · Menu: **Usage Analytics**
 
 ## Features
 
