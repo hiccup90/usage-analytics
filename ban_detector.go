@@ -168,43 +168,51 @@ func parseErrorMessage(body string) string {
 
 // resolveResetAt derives a recovery time for timed (429) bans.
 func resolveResetAt(headers http.Header, now time.Time, fallback time.Duration) (time.Time, string) {
-	if resetAt, ok := absoluteResetTime(headers, now); ok && resetAt.After(now) {
-		return resetAt, "header_absolute"
+	for _, name := range []string{
+		"X-RateLimit-Reset-Requests",
+		"X-RateLimit-Reset-Tokens",
+		"X-RateLimit-Reset-At",
+		"X-Reset-At",
+		"X-RateLimit-Reset",
+	} {
+		value := firstHeader(headers, name)
+		if value == "" {
+			continue
+		}
+		if resetAt, source, ok := parseResetHeader(name, value, now); ok {
+			return resetAt, source
+		}
 	}
 	if retryAfter, ok := retryAfterDuration(headers, now); ok {
 		return now.Add(retryAfter), "header_relative"
 	}
 	if dateValue := firstHeader(headers, "Date"); dateValue != "" {
-		if responseAt, err := http.ParseTime(dateValue); err == nil {
+		if responseAt, err := http.ParseTime(dateValue); err == nil &&
+			!responseAt.Before(now) && responseAt.Sub(now) <= 5*time.Minute {
 			return responseAt.Add(fallback), "date_plus_fallback"
 		}
 	}
 	return now.Add(fallback), "local_plus_fallback"
 }
 
-func absoluteResetTime(headers http.Header, now time.Time) (time.Time, bool) {
-	if now.IsZero() {
-		return time.Time{}, false
+func parseResetHeader(name, value string, now time.Time) (time.Time, string, bool) {
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil &&
+		!parsed.Before(now) && parsed.Sub(now) <= 5*365*24*time.Hour {
+		return parsed, "header_absolute", true
 	}
-	maxFuture := now.AddDate(5, 0, 0)
-	for _, name := range []string{"X-RateLimit-Reset-At", "X-Reset-At", "X-RateLimit-Reset"} {
-		value := firstHeader(headers, name)
-		if value == "" {
-			continue
+	if duration, err := time.ParseDuration(value); err == nil && duration >= 0 {
+		return now.Add(duration), "header_relative", true
+	}
+	if unix, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if parsed, ok := unixResetTime(unix, now); ok {
+			return parsed, "header_absolute", true
 		}
-		if parsed, err := time.Parse(time.RFC3339, value); err == nil {
-			if !parsed.After(now) || parsed.After(maxFuture) {
-				continue
-			}
-			return parsed, true
-		}
-		if unix, err := strconv.ParseInt(value, 10, 64); err == nil {
-			if parsed, ok := unixResetTime(unix, now); ok {
-				return parsed, true
-			}
+		// Provider-specific reset headers sometimes contain seconds remaining.
+		if unix >= 0 && (strings.HasSuffix(strings.ToLower(name), "-requests") || strings.HasSuffix(strings.ToLower(name), "-tokens") || unix < 7*24*60*60) {
+			return now.Add(time.Duration(unix) * time.Second), "header_relative", true
 		}
 	}
-	return time.Time{}, false
+	return time.Time{}, "", false
 }
 
 func retryAfterDuration(headers http.Header, now time.Time) (time.Duration, bool) {
@@ -212,10 +220,10 @@ func retryAfterDuration(headers http.Header, now time.Time) (time.Duration, bool
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds > 0 {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
 		return time.Duration(seconds) * time.Second, true
 	}
-	if retryAt, err := http.ParseTime(value); err == nil && retryAt.After(now) {
+	if retryAt, err := http.ParseTime(value); err == nil && !retryAt.Before(now) {
 		return retryAt.Sub(now), true
 	}
 	return 0, false
@@ -245,7 +253,16 @@ func firstHeader(headers http.Header, name string) string {
 	if headers == nil {
 		return ""
 	}
-	return strings.TrimSpace(headers.Get(name))
+	if value := headers.Get(name); value != "" {
+		return strings.TrimSpace(value)
+	}
+	for key, values := range headers {
+		if !strings.EqualFold(key, name) || len(values) == 0 {
+			continue
+		}
+		return strings.TrimSpace(values[0])
+	}
+	return ""
 }
 
 func lower(s string) string { return strings.ToLower(s) }
