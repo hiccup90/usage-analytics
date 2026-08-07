@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -91,14 +92,17 @@ func TestPersistAndLoadManagementCredential(t *testing.T) {
 		t.Fatalf("expected persisted key to reload, got %q", got)
 	}
 
-	// Ensure the file exists with restrictive perms.
+	// Ensure the file exists with restrictive POSIX perms (non-Windows only;
+	// Windows does not surface POSIX mode bits via os.Stat).
 	path := filepath.Join(dir, "management-key")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("management-key file not written: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("expected 0600 perms, got %o", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected 0600 perms, got %o", perm)
+		}
 	}
 
 	currentConfig.Store(before)
