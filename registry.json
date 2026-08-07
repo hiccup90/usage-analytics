@@ -6,7 +6,7 @@
       "name": "Usage Analytics",
       "description": "CPA usage analytics plugin with overview, trends, filters, redacted recent usage records, and 429/401/402/403 credential auto-disable.",
       "author": "hiccup90",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "repository": "https://github.com/hiccup90/usage-analytics",
       "homepage": "https://github.com/hiccup90/usage-analytics",
       "license": "MIT",

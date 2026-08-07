@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,7 +153,16 @@ func envTruthy(value string) bool {
 }
 
 func cpaManagementPassword() string {
-	return firstNonEmpty(os.Getenv("MANAGEMENT_PASSWORD"), os.Getenv("CPA_MANAGEMENT_KEY"))
+	if pw := firstNonEmpty(os.Getenv("MANAGEMENT_PASSWORD"), os.Getenv("CPA_MANAGEMENT_KEY")); pw != "" {
+		return pw
+	}
+	// Fall back to CPA's config.yaml remote-management.secret-key. CPA hashes
+	// plaintext keys into bcrypt on startup, so only pass through plaintext
+	// values; a bcrypt hash is never a usable Bearer token.
+	if secret, ok := hostManagementSecret(); ok && secret != "" && !looksLikeBcrypt(secret) {
+		return strings.TrimSpace(secret)
+	}
+	return ""
 }
 
 func managementTLSPreferred() bool {
@@ -169,6 +179,51 @@ var managementCredentialCache = struct {
 	key string
 }{}
 
+// managementCredentialFilePath returns where the cached management key is
+// persisted so it survives CPA/plugin restarts. Empty when no data dir is set.
+func managementCredentialFilePath() string {
+	dir := strings.TrimSpace(loadedConfig().DataDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "management-key")
+}
+
+// loadPersistedManagementCredential restores a previously cached management key
+// from disk on process start; silently ignores a missing/unreadable file.
+func loadPersistedManagementCredential() {
+	path := managementCredentialFilePath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	key := strings.TrimSpace(string(raw))
+	if key == "" {
+		return
+	}
+	managementCredentialCache.mu.Lock()
+	managementCredentialCache.key = key
+	managementCredentialCache.mu.Unlock()
+}
+
+// persistManagementCredential saves the cached key to disk with 0600 perms so
+// auto-disable works after restarts without re-caching or env vars.
+func persistManagementCredential(key string) {
+	path := managementCredentialFilePath()
+	if path == "" || key == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(path, []byte(key+"\n"), 0o600); err != nil {
+		return
+	}
+}
+
 func rememberManagementCredential(key string) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -177,6 +232,7 @@ func rememberManagementCredential(key string) {
 	managementCredentialCache.mu.Lock()
 	managementCredentialCache.key = key
 	managementCredentialCache.mu.Unlock()
+	persistManagementCredential(key)
 }
 
 func cachedManagementCredential() string {

@@ -13,7 +13,7 @@ import (
 const (
 	pluginName            = "usage-analytics"
 	pluginDisplayName     = "用量分析"
-	pluginVersion         = "0.2.1"
+	pluginVersion         = "0.2.2"
 	resourceContentType   = "text/html; charset=utf-8"
 	jsonContentType       = "application/json; charset=utf-8"
 	managementRoutePrefix = "/plugins/" + pluginName
@@ -44,6 +44,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		if activeStore.Count() == 0 {
 			loadBanState(loadedConfig())
 		}
+		loadPersistedManagementCredential()
 		startBanDisposeWorkers()
 		startBanPersistWorker()
 		startBanRestoreLoop()
